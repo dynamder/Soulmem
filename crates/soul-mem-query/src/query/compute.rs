@@ -1,27 +1,13 @@
-use crate::embedding::{
-    EmbeddingCalcError, EmbeddingCalcResult,
-    note::{EmbeddedMemoryNote, MemoryEmbedding, MemoryEmbeddingVariant},
-    query::{
-        note::{
-            EmbeddedMemoryRetrieveQuery, MemoryRetrieveQueryEmbedding,
-            MemoryRetrieveQueryVariantEmbedding,
-        },
-        sem::SemanticQueryUnitEmbedding,
-        situation::{
-            SituationQueryUnitEmbedding, environment::EnvironmentQueryUnitEmbedding,
-            event::EventQueryUnitEmbedding, location::LocationQueryUnitEmbedding,
-            participant::ParticipantQueryUnitEmbedding,
-        },
-    },
-    sem::SemanticEmbedding,
-    situation::{
-        AbstractSituationEmbedding, SituationEmbedding, SpecificSituationEmbedding,
-        environment::EnvironmentEmbedding, event::EventEmbedding, location::LocationEmbedding,
-        participant::ParticipantEmbedding,
-    },
-};
+//! 评分核心：单列文本向量的余弦 + 字符串通道。
+//!
+//! 记忆侧只有一列 embedding，因此这里不再按语义/情境子字段分别打分；
+//! 字符串通道也退化为整段文本的相似度。时间过滤属于检索前置层，不在这里实现。
 
-use crate::query::string_distance::compute_note_string_score_weighted;
+use crate::embedding::{
+    EmbeddingCalcError, EmbeddingCalcResult, note::EmbeddedMemoryNote,
+    query::note::EmbeddedMemoryRetrieveQuery,
+};
+use crate::query::string_distance::compute_note_string_score;
 
 use soul_mem_core::memory_note::MemoryId;
 
@@ -41,366 +27,134 @@ pub struct QueryComputeResult {
 
 impl QueryComputeResult {
     pub fn new(id: MemoryId, score: f32) -> Self {
-        QueryComputeResult { id, score }
+        Self { id, score }
     }
 }
 
-/// 在多通道分数间取最大值，并把负相关显式折到 0。
-// 用显式循环而非 `fold(0.0, f32::max)`：`f32::max` 在一侧为 NaN 时返回另一侧，会把被 NaN
-// 污染的通道静默吞掉，聚合结果看起来正常，调用方的 `is_finite()` 守卫永不命中。
-fn fold_max(scores: impl IntoIterator<Item = f32>) -> EmbeddingCalcResult<f32> {
-    let mut best = 0.0f32;
-    for score in scores {
-        if !score.is_finite() {
-            return Err(EmbeddingCalcError::InvalidNumValue);
-        }
-        best = best.max(score);
-    }
-    Ok(best)
-}
-
-/// 按单元数求均值；空集合为 `0.0`，任一单元分非有限即报错。
-fn mean_or_err(scores: Vec<f32>) -> EmbeddingCalcResult<f32> {
-    if scores.is_empty() {
+fn cosine_or_zero(
+    note: Option<&crate::embedding::EmbeddingVec>,
+    query: &crate::embedding::EmbeddingVec,
+) -> EmbeddingCalcResult<f32> {
+    let Some(note) = note else {
         return Ok(0.0);
+    };
+    let score = note.cosine_similarity(query)?;
+    if !score.is_finite() {
+        return Err(EmbeddingCalcError::InvalidNumValue);
     }
-    let mut sum = 0.0f32;
-    for score in &scores {
-        if !score.is_finite() {
-            return Err(EmbeddingCalcError::InvalidNumValue);
-        }
-        sum += score;
-    }
-    Ok(sum / scores.len() as f32)
+    Ok(score.max(0.0))
 }
 
-impl AnonymousQueryCompute for LocationEmbedding {
-    type Query = LocationQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let name_score = self.name().cosine_similarity(query.name())?;
-        let coordinates_score = query
-            .coordinates()
-            .map(|coordinate| coordinate.cosine_similarity(self.coordinates()))
-            .transpose()?;
-
-        let bw = &query.blend_weights;
-        if let Some(coord_score) = coordinates_score {
-            Ok(bw.sit_location_name * name_score + bw.sit_location_coord * coord_score)
-        } else {
-            Ok(name_score)
-        }
-    }
-}
-
-impl AnonymousQueryCompute for ParticipantEmbedding {
-    type Query = ParticipantQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let name_score = query
-            .name()
-            .map(|name| name.cosine_similarity(self.name()))
-            .transpose()?;
-
-        let role_score = query
-            .role()
-            .map(|role| role.cosine_similarity(self.role()))
-            .transpose()?;
-
-        let bw = &query.blend_weights;
-        match (name_score, role_score) {
-            (Some(name_score), Some(role_score)) => {
-                Ok(bw.sit_participant_name * name_score + bw.sit_participant_role * role_score)
-            }
-            (Some(name_score), None) => Ok(name_score),
-            (None, Some(role_score)) => Ok(role_score),
-            (None, None) => Ok(0.0),
-        }
-    }
-}
-
-impl AnonymousQueryCompute for EnvironmentEmbedding {
-    type Query = EnvironmentQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let atmosphere_score = query
-            .atmosphere()
-            .map(|atmosphere| atmosphere.cosine_similarity(self.atmosphere()))
-            .transpose()?;
-
-        let tone_score = query
-            .tone()
-            .map(|tone| tone.cosine_similarity(self.tone()))
-            .transpose()?;
-
-        let bw = &query.blend_weights;
-        match (atmosphere_score, tone_score) {
-            (Some(atmosphere_score), Some(tone_score)) => {
-                Ok(bw.sit_env_atmosphere * atmosphere_score + bw.sit_env_tone * tone_score)
-            }
-            (Some(atmosphere_score), None) => Ok(atmosphere_score),
-            (None, Some(tone_score)) => Ok(tone_score),
-            (None, None) => Ok(0.0),
-        }
-    }
-}
-
-impl AnonymousQueryCompute for EventEmbedding {
-    type Query = EventQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let action_score = self.action().cosine_similarity(query.action())?;
-
-        let initiator_score = query
-            .initiator()
-            .map(|initiator| initiator.cosine_similarity(self.initiator()))
-            .transpose()?;
-
-        let target_score = query
-            .target()
-            .map(|target| target.cosine_similarity(self.target()))
-            .transpose()?;
-
-        let bw = &query.blend_weights;
-        match (initiator_score, target_score) {
-            (Some(initiator_score), Some(target_score)) => Ok(bw.sit_event_initiator
-                * initiator_score
-                + bw.sit_event_target * target_score
-                + bw.sit_event_action * action_score),
-            (Some(initiator_score), None) => {
-                let a_w = bw.sit_event_initiator_only_action;
-                let i_w = 1.0 - a_w;
-                Ok(i_w * initiator_score + a_w * action_score)
-            }
-            (None, Some(target_score)) => {
-                let a_w = bw.sit_event_target_only_action;
-                let t_w = 1.0 - a_w;
-                Ok(t_w * target_score + a_w * action_score)
-            }
-            (None, None) => Ok(action_score),
-        }
-    }
-}
-
-impl AnonymousQueryCompute for SpecificSituationEmbedding {
-    type Query = SituationQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let narrative_score = query
-            .narrative()
-            .map(|narrative| narrative.cosine_similarity(self.narrative()))
-            .transpose()?;
-
-        //location
-        let location_score = if let Some(query_location) = query.location() {
-            self.context()
-                .location()
-                .map(|location| location.anonymous_compute(query_location))
-                .transpose()?
-        } else {
-            None
-        };
-
-        //participants
-        let participants_score = if let Some(query_participants) = query.participants() {
-            self.context()
-                .fused_participant()
-                .map(|participants| participants.anonymous_compute(query_participants))
-                .transpose()?
-        } else {
-            None
-        };
-
-        //environment
-        let environment_score = query
-            .environment()
-            .map(|env| self.context().environment().anonymous_compute(env))
-            .transpose()?;
-
-        //event
-        let event_score = if let Some(query_event) = query.event() {
-            self.context()
-                .fused_event()
-                .map(|event| event.anonymous_compute(query_event))
-                .transpose()?
-        } else {
-            None
-        };
-
-        //fuse score：多个信号取 max（任一信号强命中即算命中），
-        //避免均值把最强信号稀释（narrative 与结构化字段尺度不同）。
-        fold_max(
-            narrative_score
-                .into_iter()
-                .chain(location_score)
-                .chain(participants_score)
-                .chain(environment_score)
-                .chain(event_score),
-        )
-    }
-}
-
-impl AnonymousQueryCompute for AbstractSituationEmbedding {
-    type Query = SituationQueryUnitEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        //结构化匹配：只有当query提供了与抽象情境同类型的字段时才计分，否则为None
-        let structured_score = match self {
-            AbstractSituationEmbedding::Location(loc) => query
-                .location()
-                .map(|q_loc| loc.anonymous_compute(q_loc))
-                .transpose()?,
-            AbstractSituationEmbedding::Environment(env) => query
-                .environment()
-                .map(|q_env| env.anonymous_compute(q_env))
-                .transpose()?,
-            AbstractSituationEmbedding::Event(event) => query
-                .event()
-                .map(|q_event| event.anonymous_compute(q_event))
-                .transpose()?,
-            AbstractSituationEmbedding::Participant(participant) => query
-                .participants()
-                .map(|q_participant| participant.anonymous_compute(q_participant))
-                .transpose()?,
-        };
-
-        //叙事匹配：抽象情境的"自我"向量与query.narrative的相似度
-        let narrative_score = query
-            .narrative()
-            .map(|narrative| narrative.cosine_similarity(&self.fused_self()?))
-            .transpose()?;
-
-        // 结构化匹配与叙事匹配取 max：任一通道强命中即算命中。
-        fold_max(structured_score.into_iter().chain(narrative_score))
-    }
-}
-
-impl AnonymousQueryCompute for SituationEmbedding {
-    type Query = SituationQueryUnitEmbedding;
-    //TODO: add time span score count
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        match self {
-            Self::Specific(specific) => specific.anonymous_compute(query),
-            Self::Abstract(abstract_sit) => abstract_sit.anonymous_compute(query),
-        }
-    }
-}
-
-impl AnonymousQueryCompute for SemanticEmbedding {
-    type Query = SemanticQueryUnitEmbedding;
-    #[hotpath::measure]
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        let concept_main_score = query
-            .concept_identifier()
-            .map(|con| con.cosine_similarity(self.content()))
-            .transpose()?;
-        let concept_aliases_score = query
-            .concept_identifier()
-            .map(|con| con.cosine_similarity(self.aliases()))
-            .transpose()?;
-
-        let description_score = query
-            .description()
-            .map(|description| description.cosine_similarity(self.description()))
-            .transpose()?;
-
-        let bw = &query.blend_weights;
-        //max_pooling: 命中的无论是content还是aliases，取更高者作为概念分数
-        let concept_score = match (concept_main_score, concept_aliases_score) {
-            (Some(main_score), Some(aliases_score)) => main_score.max(aliases_score),
-            (None, None) => 0.0,
-            _ => unreachable!(
-                "main_score and aliases_score all compute from query.concept_identifier(), so they must be Some or None simultaneously"
-            ),
-        };
-
-        if let Some(description_score) = description_score {
-            Ok(bw.sem_concept * concept_score + bw.sem_description * description_score)
-        } else {
-            Ok(concept_score)
-        }
-    }
-}
-
-impl AnonymousQueryCompute for MemoryEmbeddingVariant {
-    type Query = MemoryRetrieveQueryVariantEmbedding;
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        match (self, query) {
-            (Self::Semantic(sem), MemoryRetrieveQueryVariantEmbedding::Semantic(q_sem)) => {
-                let score_vec = q_sem
-                    .iter()
-                    .map(|q_sem_unit| sem.anonymous_compute(q_sem_unit))
-                    .collect::<Result<Vec<_>, _>>()?;
-                //按单元数归一化，避免长查询因sum而系统性占优，与Situation分支保持一致
-                mean_or_err(score_vec)
-            }
-            (Self::Situation(sit), MemoryRetrieveQueryVariantEmbedding::Situation(q_sit)) => {
-                let score_vec = q_sit
-                    .iter()
-                    .map(|q_sit_unit| sit.anonymous_compute(q_sit_unit))
-                    .collect::<Result<Vec<_>, _>>()?;
-                // 按单元数归一化，保持 [0,1] 量纲，与 Semantic 分支一致。
-                mean_or_err(score_vec)
-            }
-            (_, _) => Ok(0.0),
-        }
-    }
-}
-
-impl AnonymousQueryCompute for MemoryEmbedding {
-    type Query = MemoryRetrieveQueryEmbedding;
-    #[hotpath::measure]
-    fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
-        // tag 通道缺失（零向量）时直接返回 variant 分，避免缺失通道被当成 0 分压缩上限。
-        let (tag_score, tag_zero) = self.tag().cosine_similarity_and_zero(query.tag())?;
-        let variant_score = self.variant().anonymous_compute(query.variant())?;
-        if tag_zero {
-            return Ok(variant_score);
-        }
-        Ok(query.tag_weight * tag_score + query.variant_weight * variant_score)
-    }
-}
-
-//TODO: take common fields in MemoryNote into computation
 impl AnonymousQueryCompute for EmbeddedMemoryNote {
     type Query = EmbeddedMemoryRetrieveQuery;
+
     fn anonymous_compute(&self, query: &Self::Query) -> EmbeddingCalcResult<f32> {
         self.compute_fused(query, query.embedding.string_blend_alpha)
     }
 }
 
 impl EmbeddedMemoryNote {
-    /// 融合评分：embedding 余弦与字符串距离按 `string_blend_alpha` 混合；
-    /// 字符串分量为 0（变体不匹配等）时返回纯 embedding 分。
-    #[hotpath::measure]
+    /// 融合评分：embedding 余弦与字符串距离按 `string_blend_alpha` 混合。
     pub fn compute_fused(
         &self,
         query: &EmbeddedMemoryRetrieveQuery,
         string_blend_alpha: f32,
     ) -> EmbeddingCalcResult<f32> {
-        let embedding_score = self.embedding().anonymous_compute(&query.embedding)?;
-        // 字符串通道与 embedding 通道共用查询自带的同一份 BlendWeights：
-        // 事件子字段（initiator/target/action）的加权必须两侧同源，
-        // 否则 with_weights() 定制的权重只影响 embedding 侧，字符串侧静默沿用默认值。
-        let string_score = compute_note_string_score_weighted(
-            self.note(),
-            &query.query,
-            &query.embedding.blend_weights,
-        );
-        // 无字符串信号时直接返回纯 embedding；有信号时取 max，保证字符串通道只加分、不拉低。
-        let score = if string_score <= 0.0 {
-            embedding_score
-        } else {
-            let blended =
-                string_blend_alpha * embedding_score + (1.0 - string_blend_alpha) * string_score;
-            embedding_score.max(blended)
-        };
-        Ok(score)
+        let embedding_score = cosine_or_zero(self.embedding().text(), query.embedding.text())?;
+        let string_score = compute_note_string_score(self.note(), &query.query);
+        if string_score <= 0.0 {
+            return Ok(embedding_score);
+        }
+        let blended =
+            string_blend_alpha * embedding_score + (1.0 - string_blend_alpha) * string_score;
+        Ok(embedding_score.max(blended))
     }
 }
 
 impl QueryCompute for EmbeddedMemoryNote {
     fn compute(&self, query: &Self::Query) -> EmbeddingCalcResult<QueryComputeResult> {
-        Ok(QueryComputeResult {
-            id: self.note().id(),
-            score: self.anonymous_compute(query)?,
-        })
+        let score = self.compute_fused(query, query.embedding.string_blend_alpha)?;
+        Ok(QueryComputeResult::new(self.note().id(), score))
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::embedding::EmbeddingVec;
+    use crate::embedding::note::{MemoryEmbedding, render_for_embedding};
+    use crate::embedding::query::note::MemoryRetrieveQueryEmbedding;
+    use crate::query::retrieve::{MemoryRetrieveQuery, MemoryRetrieveQueryVariant};
+    use soul_mem_core::memory_note::atomic::AtomicDescription;
+    use soul_mem_core::memory_note::episodic::{
+        Episodic, Event, Granularity, Time, TimeId, TimeNode,
+    };
+    use soul_mem_core::memory_note::{MemoryId, MemoryNoteBuilder, MemoryType};
+
+    fn event(text: &str) -> MemoryType {
+        MemoryType::Episodic(Episodic::Event(Event::new(
+            TimeId::from(MemoryId::new()),
+            AtomicDescription::from_text(text),
+        )))
+    }
+
+    fn embedded(text: &str, vector: Vec<f32>) -> EmbeddedMemoryNote {
+        let note = MemoryNoteBuilder::new(event(text)).build().unwrap();
+        EmbeddedMemoryNote {
+            note,
+            embedding: MemoryEmbedding::new(Some(EmbeddingVec::new(vector))),
+        }
+    }
+
+    fn query(vector: Vec<f32>) -> EmbeddedMemoryRetrieveQuery {
+        let query = MemoryRetrieveQuery::new(vec![], MemoryRetrieveQueryVariant::Semantic(vec![]));
+        EmbeddedMemoryRetrieveQuery {
+            embedding: MemoryRetrieveQueryEmbedding::new(EmbeddingVec::new(vector)),
+            query,
+        }
+    }
+
+    #[test]
+    fn identical_vectors_score_one() {
+        let note = embedded("傍晚在庭院里斟茶", vec![1.0, 0.0]);
+        assert!((note.compute(&query(vec![1.0, 0.0])).unwrap().score - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn orthogonal_vectors_score_zero() {
+        let note = embedded("傍晚在庭院里斟茶", vec![1.0, 0.0]);
+        assert_eq!(note.compute(&query(vec![0.0, 1.0])).unwrap().score, 0.0);
+    }
+
+    #[test]
+    fn note_without_embedding_scores_zero() {
+        let time = MemoryType::Episodic(Episodic::Time(TimeNode::new(
+            Time::Fuzzy("很久以前".to_string()),
+            Granularity::Era,
+            None,
+        )));
+        let note = MemoryNoteBuilder::new(time).build().unwrap();
+        let embedded = EmbeddedMemoryNote {
+            note,
+            embedding: MemoryEmbedding::new(None),
+        };
+        assert_eq!(embedded.compute(&query(vec![1.0, 0.0])).unwrap().score, 0.0);
+    }
+
+    #[test]
+    fn negative_cosine_is_folded_to_zero() {
+        let note = embedded("傍晚在庭院里斟茶", vec![1.0, 0.0]);
+        assert_eq!(note.compute(&query(vec![-1.0, 0.0])).unwrap().score, 0.0);
+    }
+
+    #[test]
+    fn render_for_embedding_is_the_single_source() {
+        let note = MemoryNoteBuilder::new(event("傍晚在庭院里斟茶"))
+            .build()
+            .unwrap();
+        assert_eq!(
+            render_for_embedding(note.mem_type()).as_deref(),
+            Some("傍晚在庭院里斟茶")
+        );
+    }
+}

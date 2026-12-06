@@ -15,7 +15,7 @@ pub trait MemoryRepository: Send + Sync {
     ///
     /// **为什么不用 MERGE 语义**：SurrealDB 的 `MERGE` 是对象深合并
     /// （`surrealdb-core val/value/merge.rs`：payload 未提供的字段保留旧值、嵌套对象递归合并），
-    /// 而 `mem_type`/`variant_emb` 是外部标签 enum 序列化的「整体快照」字段——深合并会在
+    /// 而 `mem_type` 是外部标签 enum 序列化的「整体快照」字段——深合并会在
     /// 变体切换（如 Semantic → Situation）时**残留旧变体键**，读回反序列化直接失败
     /// （`invalid value: map, expected map with a single key`，实测）；槽位向量为 None 时
     /// 也无法通过 MERGE 置回 NONE（旧向量残留 → KNN 误召回）。全量替换无此问题：
@@ -32,11 +32,10 @@ pub trait MemoryRepository: Send + Sync {
 
     async fn fetch_notes(&self, mem_ids: &[MemoryId]) -> StorageResult<Vec<EmbeddedMemoryNote>>;
 
-    /// 按查询嵌入召回候选记忆：查询嵌入展平为槽位向量后，每个可索引槽位列做 HNSW KNN
-    /// （每列取 `candidate_k` 条候选），去重 union 后返回候选集。
+    /// 按查询嵌入召回候选记忆：查询文本向量对 `text_emb` 做 HNSW KNN
+    /// （取 `candidate_k` 条候选），去重后返回候选集。
     /// **不做排序与截断**——精确重排（`compute_fused`）与最终 top-k 截断由调用方完成；
-    /// `candidate_k` 即每槽位召回预算，需按槽位数自行放大余量
-    /// （单个查询可能 fan-out 出多个槽位，见 mapper 的 `flatten_query_embedding`）。
+    /// `candidate_k` 即单次召回预算。
     /// **所有权消费性接口**：接收 owned 查询并在内部解构移动（零隐式克隆）；
     /// 调用方如需复用查询，请在调用点显式 clone。
     async fn similarity_fetch(

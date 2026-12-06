@@ -37,6 +37,71 @@ impl MemoryRetrieveQuery {
     pub fn variant(&self) -> &MemoryRetrieveQueryVariant {
         &self.variant
     }
+    /// 单列 embedding 的查询文本：tag + 所有结构化单元拼成一段。
+    pub fn text(&self) -> String {
+        let mut parts: Vec<String> = self.tag.clone();
+        match &self.variant {
+            MemoryRetrieveQueryVariant::Semantic(units) => {
+                for unit in units {
+                    if let Some(concept) = unit.concept_identifier() {
+                        parts.push(concept.to_string());
+                    }
+                    if let Some(description) = unit.description() {
+                        parts.push(description.to_string());
+                    }
+                }
+            }
+            MemoryRetrieveQueryVariant::Situation(units) => {
+                for unit in units {
+                    if let Some(narrative) = unit.narrative() {
+                        parts.push(narrative.clone());
+                    }
+                    if let Some(locations) = unit.location() {
+                        for location in locations {
+                            parts.push(location.name().to_string());
+                            if let Some(coordinates) = location.coordinates() {
+                                parts.push(coordinates.to_string());
+                            }
+                        }
+                    }
+                    if let Some(participants) = unit.participants() {
+                        for participant in participants {
+                            if let Some(name) = participant.name() {
+                                parts.push(name.to_string());
+                            }
+                            if let Some(role) = participant.role() {
+                                parts.push(role.to_string());
+                            }
+                        }
+                    }
+                    if let Some(environment) = unit.environment() {
+                        if let Some(atmosphere) = environment.atmosphere() {
+                            parts.push(atmosphere.to_string());
+                        }
+                        if let Some(tone) = environment.tone() {
+                            parts.push(tone.to_string());
+                        }
+                    }
+                    if let Some(events) = unit.event() {
+                        for event in events {
+                            parts.push(event.action().to_string());
+                            if let Some(initiator) = event.initiator() {
+                                parts.push(initiator.to_string());
+                            }
+                            if let Some(target) = event.target() {
+                                parts.push(target.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        parts
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
     pub fn with_priority(self, priority: u32) -> PrioritizedMemoryRetrieveQuery {
         PrioritizedMemoryRetrieveQuery::new(priority, self)
     }

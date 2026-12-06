@@ -8,9 +8,10 @@
 
 use chrono::Utc;
 use serde::Deserialize;
+use soul_mem_core::memory_note::atomic::AtomicDescription;
+use soul_mem_core::memory_note::episodic::{Episodic, Situation};
 use soul_mem_core::memory_note::proc_mem::{Action, ActionType, ProcMemory, SkillRecord};
 use soul_mem_core::memory_note::sem_mem::{ConceptType, SemMemory};
-use soul_mem_core::memory_note::situation_mem::{Context, SituationType, SpecificSituation};
 use soul_mem_core::memory_note::{MemoryNote, MemoryNoteBuilder, MemoryType};
 use soul_mem_llm::{LlmEngine, LlmError, Task};
 use soul_mem_runtime::working_memory::sliding_window::Summary;
@@ -26,8 +27,6 @@ pub struct MemorySpec {
     pub description: Option<String>,
     pub concept_type: Option<String>,
     pub action_type: Option<String>,
-    #[serde(default)]
-    context: Option<Context>,
 }
 
 /// 构建记忆生成的 system + user prompt。
@@ -56,9 +55,9 @@ impl From<MemorySpec> for MemoryNote {
                     spec.description.unwrap_or_default(),
                 ))
             }
-            "situation" => MemoryType::Situation(SituationType::SpecificSituation(
-                SpecificSituation::new(spec.content, now, spec.context.unwrap_or_default()),
-            )),
+            "situation" | "event" => MemoryType::Episodic(Episodic::Situation(Situation::new(
+                AtomicDescription::from_text(spec.description.unwrap_or(spec.content)),
+            ))),
             _ => {
                 let action_type = match spec.action_type.as_deref() {
                     Some(at) if at.eq_ignore_ascii_case("speak") => ActionType::new_speak(),

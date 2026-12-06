@@ -169,7 +169,7 @@ pub async fn align_sem_fields(
         MemoryType::Semantic(s) => (
             s.content.clone(),
             s.aliases.clone(),
-            s.description.clone(),
+            s.description.render_plain(),
             format!("{:?}", s.concept_type),
         ),
         _ => return Ok(()),
@@ -198,7 +198,7 @@ pub async fn align_sem_fields(
         if let Some(desc) = new_desc
             && !desc.is_empty()
         {
-            s.description = desc;
+            s.description = desc.into();
         }
         if let Some(ct) = new_ct {
             s.concept_type = ct;

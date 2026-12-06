@@ -147,6 +147,7 @@ mod test {
     use super::*;
 
     #[test]
+    #[ignore = "requires HF model download"]
     fn test_bge_small_zh_cpu() {
         let model = BgeSmallZh::default_cpu().unwrap();
         let input = "SoulMem是一个专为角色扮演任务设计的记忆系统，它旨在使LLM的输出更拟人化成为可能，让模拟角色像人一样记住重要的、情感相关的、可驱动行为的事件，并建立关联。它不旨在精确无误地记忆事件的细节，或事实性知识。请注意！：SoulMem是针对于个人用户，在家用电脑上运行的记忆系统，并非企业级解决方案。";
@@ -155,6 +156,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "requires HF model download"]
     fn test_query_instruction_prepended_batch() {
         let model = BgeSmallZh::default_cpu().unwrap();
         let text = "酒馆";
@@ -166,6 +168,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "requires HF model download"]
     fn test_query_instruction_prepended_fuse() {
         let model = BgeSmallZh::default_cpu().unwrap();
         let texts = ["酒馆", "酒吧"];
@@ -185,6 +188,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "requires HF model download"]
     fn test_query_instruction_prepended_per_chunk() {
         let model = BgeSmallZh::default_cpu().unwrap();
         // 超过 200 字符，确保走分块路径

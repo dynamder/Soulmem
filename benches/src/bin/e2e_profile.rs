@@ -26,17 +26,15 @@ use soul_mem_algo::algo::retrieve::similarity::SimilarityConfig;
 use soul_mem_core::memory_links::proc_mem::{ProcMemLink, TrigToAction};
 use soul_mem_core::memory_links::sem_mem::SemMemLink;
 use soul_mem_core::memory_links::{MemoryLink, MemoryLinkType};
+use soul_mem_core::memory_note::atomic::AtomicDescription;
 use soul_mem_core::memory_note::proc_mem::{Action, ActionType, ProcMemory, SkillRecord};
 use soul_mem_core::memory_note::sem_mem::{ConceptType, SemMemory};
 use soul_mem_core::memory_note::{MemoryId, MemoryNoteBuilder, MemoryType};
 use soul_mem_query::embedding::EmbeddingVec;
-use soul_mem_query::embedding::note::{
-    EmbeddedMemoryNote, MemoryEmbedding, MemoryEmbeddingVariant,
-};
+use soul_mem_query::embedding::note::{EmbeddedMemoryNote, MemoryEmbedding};
 use soul_mem_query::embedding::query::note::{
     EmbeddedMemoryRetrieveQuery, MemoryRetrieveQueryEmbedding,
 };
-use soul_mem_query::embedding::sem::SemanticEmbedding;
 use soul_mem_query::query::retrieve::{MemoryRetrieveQuery, MemoryRetrieveQueryVariant};
 use soul_mem_runtime::working_memory::WorkingMemory;
 
@@ -170,20 +168,13 @@ fn sem_note(
         content,
         aliases: vec![],
         concept_type: ConceptType::Entity,
-        description: String::new(),
+        description: AtomicDescription::default(),
     }))
     .id(id)
     .mem_links(links)
     .build()
     .expect("note build");
-    let embedding = MemoryEmbedding::new(
-        EmbeddingVec::new(block_basis(block)),
-        MemoryEmbeddingVariant::Semantic(SemanticEmbedding::new(
-            EmbeddingVec::new(zero_vec()),
-            EmbeddingVec::new(zero_vec()),
-            EmbeddingVec::new(zero_vec()),
-        )),
-    );
+    let embedding = MemoryEmbedding::new(Some(EmbeddingVec::new(block_basis(block))));
     EmbeddedMemoryNote { note, embedding }
 }
 
@@ -234,10 +225,7 @@ fn build_working_memory(nodes: usize, topo: Topo) -> (Arc<WorkingMemory>, usize)
                 .id(aid)
                 .build()
                 .expect("action note build");
-                let action_embedding = MemoryEmbedding::new(
-                    EmbeddingVec::new(zero_vec()),
-                    MemoryEmbeddingVariant::Procedure(),
-                );
+                let action_embedding = MemoryEmbedding::new(Some(EmbeddingVec::new(zero_vec())));
                 c.add_single_node(EmbeddedMemoryNote {
                     note: action_note,
                     embedding: action_embedding,

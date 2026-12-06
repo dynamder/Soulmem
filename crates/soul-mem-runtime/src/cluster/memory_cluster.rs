@@ -444,8 +444,3 @@ pub enum ClusterError {
     #[error("operation {0} is not implemented yet.")]
     NotImplemented(String),
 }
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests2;

@@ -1,84 +1,77 @@
-use crate::embedding::{
-    Embeddable, EmbeddingGenResult, EmbeddingModel, EmbeddingVec, sem::SemanticEmbedding,
-    situation::SituationEmbedding,
-};
+//! 单一文本向量的记忆侧实现。
+//!
+//! 所有记忆类型共用一列 embedding：输入是 `render_for_embedding()` 的文本。
+//! 标签不进入 embedding（标签走 BM25 / 过滤），时间节点没有 embedding。
+
 use serde::{Deserialize, Serialize};
+
+use crate::embedding::{Embeddable, EmbeddingGenResult, EmbeddingModel, EmbeddingVec};
+use soul_mem_core::memory_note::episodic::Episodic;
 use soul_mem_core::memory_note::{MemoryNote, MemoryType};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryEmbedding {
-    pub tag: EmbeddingVec,
-    pub variant: MemoryEmbeddingVariant,
+    /// `None` = 该记忆没有可嵌入文本（当前只有 Time）。
+    pub text: Option<EmbeddingVec>,
 }
+
 impl MemoryEmbedding {
-    pub fn tag(&self) -> &EmbeddingVec {
-        &self.tag
+    pub fn new(text: Option<EmbeddingVec>) -> Self {
+        Self { text }
     }
-    pub fn variant(&self) -> &MemoryEmbeddingVariant {
-        &self.variant
+
+    pub fn text(&self) -> Option<&EmbeddingVec> {
+        self.text.as_ref()
     }
-    pub fn new(tag: EmbeddingVec, variant: MemoryEmbeddingVariant) -> Self {
-        Self { tag, variant }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none()
     }
 }
 
-#[allow(clippy::large_enum_variant)] // Box 化会改变公开 API 与 serde 布局，暂保持现状
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum MemoryEmbeddingVariant {
-    Situation(SituationEmbedding),
-    Procedure(),
-    Semantic(SemanticEmbedding),
-}
-impl MemoryEmbeddingVariant {
-    pub fn to_situation(self) -> Option<SituationEmbedding> {
-        match self {
-            MemoryEmbeddingVariant::Situation(embedding) => Some(embedding),
-            _ => None,
+/// 记忆侧的 embedding 输入。语义记忆把概念名/别名与描述拼在一起；
+/// 事件与情境只取描述；流程取动作文本；时间不嵌入。
+pub fn render_for_embedding(mem_type: &MemoryType) -> Option<String> {
+    let text = match mem_type {
+        MemoryType::Semantic(sem) => {
+            let description = sem.description.render_plain();
+            let mut parts: Vec<&str> = vec![sem.content.as_str()];
+            parts.extend(sem.aliases.iter().map(String::as_str));
+            if !description.trim().is_empty() {
+                parts.push(description.as_str());
+            }
+            parts
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
         }
-    }
-    pub fn to_procedure(self) -> Option<()> {
-        match self {
-            MemoryEmbeddingVariant::Procedure() => Some(()),
-            _ => None,
+        MemoryType::Episodic(Episodic::Event(event)) => event.description.render_plain(),
+        MemoryType::Episodic(Episodic::Situation(situation)) => {
+            situation.description.render_plain()
         }
-    }
-    pub fn to_semantic(self) -> Option<SemanticEmbedding> {
-        match self {
-            MemoryEmbeddingVariant::Semantic(embedding) => Some(embedding),
-            _ => None,
-        }
-    }
-}
-
-pub struct EmbeddedMemoryType {
-    pub embedding: MemoryEmbeddingVariant,
-    pub mem_type: MemoryType,
-}
-
-impl EmbeddedMemoryType {
-    pub fn new(mem_type: MemoryType, embedding: MemoryEmbeddingVariant) -> Self {
-        Self {
-            mem_type,
-            embedding,
-        }
+        MemoryType::Episodic(Episodic::Time(_)) => return None,
+        MemoryType::Procedure(proc) => proc.get_action().get_content().to_string(),
+    };
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
     }
 }
-
-// `MemoryEmbedding` 刻意**不提供**向量距离/相似度方法：真实的评分入口是
-// `EmbeddedMemoryNote::compute_fused`（`crate::query::compute`）。
-// 不要在这里新增与 `EmbeddingVec` 同名的方法——同名双份 API 会让调用方在
-// 一种类型上正常、在另一种上 abort，且编译器不会提示。
 
 impl Embeddable for MemoryType {
-    type EmbeddingGen = MemoryEmbeddingVariant;
+    type EmbeddingGen = MemoryEmbedding;
     type EmbeddingFused = EmbeddedMemoryType;
+
     fn embed(&self, model: &dyn EmbeddingModel) -> EmbeddingGenResult<Self::EmbeddingGen> {
-        match self {
-            Self::Semantic(sem) => Ok(MemoryEmbeddingVariant::Semantic(sem.embed(model)?)),
-            Self::Situation(sit) => Ok(MemoryEmbeddingVariant::Situation(sit.embed(model)?)),
-            Self::Procedure(_) => Ok(MemoryEmbeddingVariant::Procedure()),
-        }
+        let text = match render_for_embedding(self) {
+            Some(text) => Some(model.infer_with_chunk(&text)?),
+            None => None,
+        };
+        Ok(MemoryEmbedding::new(text))
     }
+
     fn embed_and_fuse(
         self,
         model: &dyn EmbeddingModel,
@@ -90,11 +83,26 @@ impl Embeddable for MemoryType {
     }
 }
 
+pub struct EmbeddedMemoryType {
+    pub embedding: MemoryEmbedding,
+    pub mem_type: MemoryType,
+}
+
+impl EmbeddedMemoryType {
+    pub fn new(mem_type: MemoryType, embedding: MemoryEmbedding) -> Self {
+        Self {
+            mem_type,
+            embedding,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddedMemoryNote {
     pub embedding: MemoryEmbedding,
     pub note: MemoryNote,
 }
+
 impl EmbeddedMemoryNote {
     pub fn note(&self) -> &MemoryNote {
         &self.note
@@ -110,28 +118,19 @@ impl EmbeddedMemoryNote {
 impl Embeddable for MemoryNote {
     type EmbeddingGen = MemoryEmbedding;
     type EmbeddingFused = EmbeddedMemoryNote;
-    fn embed(&self, model: &dyn EmbeddingModel) -> EmbeddingGenResult<Self::EmbeddingGen> {
-        let tag_strs: Vec<_> = self.tags().iter().map(|s| s.as_str()).collect();
-        //tags为空时跳过模型调用，用零向量填充，避免空输入导致嵌入失败
-        let tag_vec = if tag_strs.is_empty() {
-            EmbeddingVec::zero(model.dim())
-        } else {
-            model.infer_and_fuse(&tag_strs)?
-        };
 
-        let mem_type_vec = self.mem_type().embed(model)?;
-        Ok(MemoryEmbedding {
-            tag: tag_vec,
-            variant: mem_type_vec,
-        })
+    fn embed(&self, model: &dyn EmbeddingModel) -> EmbeddingGenResult<Self::EmbeddingGen> {
+        self.mem_type().embed(model)
     }
+
     fn embed_and_fuse(
         self,
         model: &dyn EmbeddingModel,
     ) -> EmbeddingGenResult<Self::EmbeddingFused> {
+        let embedding = self.mem_type().embed(model)?;
         Ok(EmbeddedMemoryNote {
-            embedding: self.embed(model)?,
             note: self,
+            embedding,
         })
     }
 }
@@ -139,126 +138,114 @@ impl Embeddable for MemoryNote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::embedding_model::bge::BgeSmallZh;
-    use soul_mem_core::memory_note::MemoryNoteBuilder;
+    use crate::embedding::{EmbeddingGenResult, EmbeddingVec};
+    use soul_mem_core::memory_note::atomic::AtomicDescription;
+    use soul_mem_core::memory_note::episodic::{
+        Episodic, Event, Granularity, Situation, Time, TimeId, TimeNode,
+    };
+    use soul_mem_core::memory_note::proc_mem::{Action, ActionType, ProcMemory};
     use soul_mem_core::memory_note::sem_mem::{ConceptType, SemMemory};
+    use soul_mem_core::memory_note::{MemoryId, MemoryNoteBuilder, MemoryType};
+
+    struct FakeModel;
+
+    impl FakeModel {
+        fn vec(&self, input: &str) -> EmbeddingVec {
+            let len = input.chars().count() as f32;
+            EmbeddingVec::new(vec![1.0, len, (len % 3.0) + 1.0, 0.5])
+        }
+    }
+
+    impl EmbeddingModel for FakeModel {
+        fn infer_batch(&self, input: &[&str]) -> EmbeddingGenResult<Vec<EmbeddingVec>> {
+            Ok(input.iter().map(|s| self.vec(s)).collect())
+        }
+        fn infer_with_chunk(&self, input: &str) -> EmbeddingGenResult<EmbeddingVec> {
+            Ok(self.vec(input))
+        }
+        fn infer_and_fuse(&self, input: &[&str]) -> EmbeddingGenResult<EmbeddingVec> {
+            let vecs = self.infer_batch(input)?;
+            Ok(vecs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| EmbeddingVec::zero(4)))
+        }
+        fn max_input_token(&self) -> usize {
+            512
+        }
+        fn dim(&self) -> usize {
+            4
+        }
+    }
+
+    fn event(text: &str) -> MemoryType {
+        MemoryType::Episodic(Episodic::Event(Event::new(
+            TimeId::from(MemoryId::new()),
+            AtomicDescription::from_text(text),
+        )))
+    }
 
     #[test]
-    fn test_memory_note_embedding() {
-        let model = BgeSmallZh::default_cpu().unwrap();
+    fn semantic_text_includes_content_aliases_and_description() {
+        let mut sem = SemMemory::new("咖啡馆".to_string(), ConceptType::Abstract, "街角那家");
+        sem.aliases.push("咖啡厅".to_string());
+        let text = render_for_embedding(&MemoryType::Semantic(sem)).expect("text");
+        assert!(text.contains("咖啡馆"));
+        assert!(text.contains("咖啡厅"));
+        assert!(text.contains("街角那家"));
+    }
 
-        let mem_type = soul_mem_core::memory_note::MemoryType::Semantic(SemMemory {
-            content: "Rust编程".to_string(),
-            aliases: vec!["Rust".to_string()],
-            concept_type: ConceptType::Entity,
-            description: "系统编程语言".to_string(),
-        });
+    #[test]
+    fn event_and_situation_use_description() {
+        assert_eq!(
+            render_for_embedding(&event("傍晚在庭院里斟茶")).as_deref(),
+            Some("傍晚在庭院里斟茶")
+        );
+        let situation = MemoryType::Episodic(Episodic::Situation(Situation::new(
+            AtomicDescription::from_text("在咖啡馆喝茶"),
+        )));
+        assert_eq!(
+            render_for_embedding(&situation).as_deref(),
+            Some("在咖啡馆喝茶")
+        );
+    }
 
-        let note = MemoryNoteBuilder::new(mem_type)
-            .tags(vec!["编程".to_string(), "语言".to_string()])
+    #[test]
+    fn procedure_uses_action_content() {
+        let proc = ProcMemory::new(Action::new(
+            "speak softly".to_string(),
+            ActionType::new_speak(),
+        ));
+        assert_eq!(
+            render_for_embedding(&MemoryType::Procedure(proc)).as_deref(),
+            Some("speak softly")
+        );
+    }
+
+    #[test]
+    fn time_has_no_embedding() {
+        let time = MemoryType::Episodic(Episodic::Time(TimeNode::new(
+            Time::Fuzzy("很久以前".to_string()),
+            Granularity::Era,
+            None,
+        )));
+        assert!(render_for_embedding(&time).is_none());
+        let note = MemoryNoteBuilder::new(time).build().unwrap();
+        assert!(note.embed(&FakeModel).unwrap().text().is_none());
+    }
+
+    #[test]
+    fn empty_description_has_no_embedding() {
+        let note = MemoryNoteBuilder::new(event("   ")).build().unwrap();
+        assert!(note.embed(&FakeModel).unwrap().text().is_none());
+    }
+
+    #[test]
+    fn event_embedding_is_single_text_vector() {
+        let note = MemoryNoteBuilder::new(event("傍晚在庭院里斟茶"))
             .build()
             .unwrap();
-
-        let embedding = note.embed(&model).unwrap();
-
-        assert_eq!(embedding.tag().shape(), 512);
-        let variant = embedding.variant().clone();
-        assert!(variant.to_semantic().is_some());
-    }
-
-    #[test]
-    fn test_memory_embedding_variant_semantic() {
-        let model = BgeSmallZh::default_cpu().unwrap();
-
-        let mem_type = soul_mem_core::memory_note::MemoryType::Semantic(SemMemory {
-            content: "测试".to_string(),
-            aliases: vec!["test".to_string()],
-            concept_type: ConceptType::Entity,
-            description: "测试描述".to_string(),
-        });
-
-        let variant_emb = mem_type.embed(&model).unwrap();
-
-        assert!(variant_emb.to_semantic().is_some());
-    }
-
-    #[test]
-    fn test_memory_embedding_variant_situation() {
-        let model = BgeSmallZh::default_cpu().unwrap();
-
-        let location = soul_mem_core::memory_note::situation_mem::Location {
-            name: "学校".to_string(),
-            coordinates: "北京".to_string(),
-        };
-
-        let mem_type = soul_mem_core::memory_note::MemoryType::Situation(
-            soul_mem_core::memory_note::situation_mem::SituationType::AbstractSituation(
-                location.into(),
-            ),
-        );
-
-        let variant_emb = mem_type.embed(&model).unwrap();
-
-        assert!(variant_emb.to_situation().is_some());
-    }
-
-    #[test]
-    fn test_memory_embedding_variant_accessors() {
-        // Procedure 变体
-        let proc = MemoryEmbeddingVariant::Procedure();
-        assert!(proc.to_procedure().is_some());
-        let proc = MemoryEmbeddingVariant::Procedure();
-        assert!(proc.to_semantic().is_none());
-        let proc = MemoryEmbeddingVariant::Procedure();
-        assert!(proc.to_situation().is_none());
-
-        // Semantic 变体（通过 MemoryEmbedding::new 直接构造，避免模型依赖）
-        let sem_emb = crate::embedding::sem::SemanticEmbedding::new(
-            EmbeddingVec::new(vec![1.0]),
-            EmbeddingVec::new(vec![2.0]),
-            EmbeddingVec::new(vec![3.0]),
-        );
-        let sem = MemoryEmbeddingVariant::Semantic(sem_emb);
-        assert!(sem.to_semantic().is_some());
-        let sem = MemoryEmbeddingVariant::Semantic(crate::embedding::sem::SemanticEmbedding::new(
-            EmbeddingVec::new(vec![1.0]),
-            EmbeddingVec::new(vec![2.0]),
-            EmbeddingVec::new(vec![3.0]),
-        ));
-        assert!(sem.to_procedure().is_none());
-        let sem = MemoryEmbeddingVariant::Semantic(crate::embedding::sem::SemanticEmbedding::new(
-            EmbeddingVec::new(vec![1.0]),
-            EmbeddingVec::new(vec![2.0]),
-            EmbeddingVec::new(vec![3.0]),
-        ));
-        assert!(sem.to_situation().is_none());
-    }
-
-    #[test]
-    fn test_memory_embedding_new_and_accessors() {
-        let tag = EmbeddingVec::new(vec![1.0, 2.0]);
-        let variant = MemoryEmbeddingVariant::Procedure();
-        let embedding = MemoryEmbedding::new(tag.clone(), variant);
-        assert_eq!(embedding.tag(), &tag);
-        assert!(embedding.variant().clone().to_procedure().is_some());
-    }
-
-    #[test]
-    fn test_embedded_memory_note_tuple() {
-        let mem_type = soul_mem_core::memory_note::MemoryType::Semantic(SemMemory {
-            content: "测试".to_string(),
-            aliases: vec!["test".to_string()],
-            concept_type: ConceptType::Entity,
-            description: "测试描述".to_string(),
-        });
-        let note = MemoryNoteBuilder::new(mem_type).build().unwrap();
-        let embedding = MemoryEmbedding {
-            tag: EmbeddingVec::new(vec![1.0]),
-            variant: MemoryEmbeddingVariant::Procedure(),
-        };
-        let embedded = EmbeddedMemoryNote { note, embedding };
-        let (n, e) = embedded.clone().into_tuple();
-        assert_eq!(n.id(), embedded.note().id());
-        assert_eq!(e.tag(), embedded.embedding().tag());
+        let embedded = note.embed(&FakeModel).unwrap();
+        assert_eq!(embedded.text().map(|v| v.shape()), Some(4));
     }
 }

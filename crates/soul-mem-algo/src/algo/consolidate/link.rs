@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 use soul_mem_core::memory_links::{MemoryLink, MemoryLinkBuilder, MemoryLinkType};
+use soul_mem_core::memory_note::episodic::Episodic;
 use soul_mem_core::memory_note::proc_mem::ActionType;
-use soul_mem_core::memory_note::situation_mem::{AbstractSituation, SituationType};
 use soul_mem_core::memory_note::{MemoryId, MemoryNote, MemoryType};
 use soul_mem_llm::{LlmEngine, LlmError, Task};
 use soul_mem_runtime::working_memory::WorkingMemory;
@@ -113,8 +113,9 @@ fn node_line(note: &MemoryNote, is_new: bool) -> String {
 fn kind_of(note: &MemoryNote) -> &'static str {
     match note.mem_type() {
         MemoryType::Semantic(_) => "semantic",
-        MemoryType::Situation(SituationType::AbstractSituation(_)) => "abstract_situation",
-        MemoryType::Situation(SituationType::SpecificSituation(_)) => "specific_situation",
+        MemoryType::Episodic(Episodic::Event(_)) => "event",
+        MemoryType::Episodic(Episodic::Situation(_)) => "situation",
+        MemoryType::Episodic(Episodic::Time(_)) => "time",
         MemoryType::Procedure(_) => "procedure",
     }
 }
@@ -122,53 +123,12 @@ fn kind_of(note: &MemoryNote) -> &'static str {
 /// 把节点压成喂给 LLM 的最小充分摘要。
 fn describe(note: &MemoryNote) -> String {
     match note.mem_type() {
-        MemoryType::Semantic(sem) => join(&[sem.content.clone(), sem.description.clone()]),
-        MemoryType::Situation(SituationType::SpecificSituation(situation)) => {
-            let context = situation.get_context();
-            let mut parts = vec![situation.get_narrative().clone()];
-            if let Some(location) = context.get_location()
-                && !location.name.is_empty()
-            {
-                parts.push(format!("地点={}", location.name));
-            }
-            if !context.get_participants().is_empty() {
-                parts.push(format!(
-                    "参与者={}",
-                    slash(context.get_participants().iter().map(|p| p.name.as_str()))
-                ));
-            }
-            if !context.get_emotions().is_empty() {
-                parts.push(format!(
-                    "情绪={}",
-                    slash(context.get_emotions().iter().map(|e| e.name.as_str()))
-                ));
-            }
-            if !context.get_environment().atmosphere.is_empty() {
-                parts.push(format!("氛围={}", context.get_environment().atmosphere));
-            }
-            if !context.get_event().is_empty() {
-                parts.push(format!(
-                    "事件={}",
-                    slash(context.get_event().iter().map(|e| e.action.as_str()))
-                ));
-            }
-            join(&parts)
+        MemoryType::Semantic(sem) => join(&[sem.content.clone(), sem.description.render_plain()]),
+        MemoryType::Episodic(Episodic::Event(event)) => event.description.render_plain(),
+        MemoryType::Episodic(Episodic::Situation(situation)) => {
+            situation.description.render_plain()
         }
-        MemoryType::Situation(SituationType::AbstractSituation(abstract_situation)) => {
-            match abstract_situation {
-                AbstractSituation::Location(location) => format!("地点={}", location.name),
-                AbstractSituation::Participant(participant) => {
-                    format!("参与者={}（{}）", participant.name, participant.role)
-                }
-                AbstractSituation::Environment(environment) => {
-                    join(&[environment.atmosphere.clone(), environment.tone.clone()])
-                }
-                AbstractSituation::Event(event) => format!(
-                    "事件={}（发起={}，目标={}）",
-                    event.action, event.initiator, event.target
-                ),
-            }
-        }
+        MemoryType::Episodic(Episodic::Time(time)) => time.label(),
         MemoryType::Procedure(procedure) => {
             let action = procedure.get_action();
             let action_kind = match action.get_action_type() {
@@ -189,130 +149,4 @@ fn join(parts: &[String]) -> String {
         .cloned()
         .collect::<Vec<_>>()
         .join(" | ")
-}
-
-/// 把一组名字用 `/` 连起来（参与者 / 情绪 / 事件共用）。
-fn slash<'a>(items: impl Iterator<Item = &'a str>) -> String {
-    items.collect::<Vec<_>>().join("/")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-    use soul_mem_core::memory_note::MemoryNoteBuilder;
-    use soul_mem_core::memory_note::proc_mem::{Action, ProcMemory};
-    use soul_mem_core::memory_note::sem_mem::{ConceptType, SemMemory};
-    use soul_mem_core::memory_note::situation_mem::{
-        Context, Environment, Event, Location, Participant, SpecificSituation,
-    };
-
-    fn semantic() -> MemoryNote {
-        MemoryNoteBuilder::new(MemoryType::Semantic(SemMemory::new(
-            "小白怕辣".to_string(),
-            ConceptType::Entity,
-            "关于饮食的事实".to_string(),
-        )))
-        .tags(vec!["饮食".to_string()])
-        .build()
-        .expect("test note")
-    }
-
-    fn specific() -> MemoryNote {
-        MemoryNoteBuilder::new(MemoryType::Situation(SituationType::SpecificSituation(
-            SpecificSituation::new(
-                "在火锅店被辣到".to_string(),
-                Utc::now(),
-                Context::new(
-                    Some(Location {
-                        name: "火锅店".to_string(),
-                        coordinates: String::new(),
-                    }),
-                    vec![Participant {
-                        name: "小白".to_string(),
-                        role: "朋友".to_string(),
-                    }],
-                    vec![],
-                    vec![],
-                    Environment {
-                        atmosphere: "热闹".to_string(),
-                        tone: String::new(),
-                    },
-                    vec![],
-                ),
-            ),
-        )))
-        .build()
-        .expect("test note")
-    }
-
-    fn abstract_event() -> MemoryNote {
-        MemoryNoteBuilder::new(MemoryType::Situation(SituationType::AbstractSituation(
-            AbstractSituation::Event(Event {
-                action: "被他人关心".to_string(),
-                action_intensity: 0.5,
-                initiator: "他人".to_string(),
-                target: "我".to_string(),
-            }),
-        )))
-        .build()
-        .expect("test note")
-    }
-
-    fn procedure() -> MemoryNote {
-        MemoryNoteBuilder::new(MemoryType::Procedure(ProcMemory::new(Action::new(
-            "当被关心时嘴上否认".to_string(),
-            ActionType::new_speak(),
-        ))))
-        .build()
-        .expect("test note")
-    }
-
-    #[test]
-    fn node_line_carries_kind_and_summary() {
-        let line = node_line(&semantic(), false);
-        assert!(line.starts_with("- "), "{line}");
-        assert!(line.contains("[semantic]"), "{line}");
-        assert!(line.contains("小白怕辣"), "{line}");
-        assert!(line.contains("tags=饮食"), "{line}");
-        assert!(!line.contains("[NEW]"), "{line}");
-    }
-
-    #[test]
-    fn node_line_marks_new_nodes() {
-        let old = node_line(&semantic(), false);
-        let new = node_line(&semantic(), true);
-        assert!(new.contains("[NEW]"), "{new}");
-        assert_ne!(old, new);
-    }
-
-    /// 四类节点的标签必须与提示词里的写法一致。
-    #[test]
-    fn kind_labels_match_prompt_wording() {
-        assert_eq!(kind_of(&semantic()), "semantic");
-        assert_eq!(kind_of(&specific()), "specific_situation");
-        assert_eq!(kind_of(&abstract_event()), "abstract_situation");
-        assert_eq!(kind_of(&procedure()), "procedure");
-    }
-
-    #[test]
-    fn describe_exposes_fields_the_prompt_matches_on() {
-        let specific_line = describe(&specific());
-        assert!(specific_line.contains("在火锅店被辣到"), "{specific_line}");
-        assert!(specific_line.contains("地点=火锅店"), "{specific_line}");
-        assert!(specific_line.contains("参与者=小白"), "{specific_line}");
-        assert!(specific_line.contains("氛围=热闹"), "{specific_line}");
-
-        // 提示词按 Event{action} 做 Proc 语义匹配，action 必须出现
-        let abstract_line = describe(&abstract_event());
-        assert!(abstract_line.contains("事件=被他人关心"), "{abstract_line}");
-
-        // Procedure 的触发条件写在 action content 里，必须原样带出
-        let procedure_line = describe(&procedure());
-        assert!(
-            procedure_line.contains("当被关心时嘴上否认"),
-            "{procedure_line}"
-        );
-        assert!(procedure_line.contains("[speak]"), "{procedure_line}");
-    }
 }

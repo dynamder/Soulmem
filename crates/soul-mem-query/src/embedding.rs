@@ -30,8 +30,6 @@ pub mod blend_weights;
 pub mod embedding_model;
 pub mod note;
 pub mod query;
-pub mod sem;
-pub mod situation;
 pub mod vec;
 
 pub use vec::{EmbeddingVec, mean_pooling, raw_linear_blend};
@@ -92,14 +90,4 @@ pub trait EmbeddingModel {
     fn max_input_token(&self) -> usize;
     /// 模型输出向量的维度，用于在没有有效输入时构造零向量
     fn dim(&self) -> usize;
-}
-
-//util function
-fn vec_batch_embed<T: Embeddable>(
-    vecs: &[T],
-    model: &dyn EmbeddingModel,
-) -> EmbeddingGenResult<Vec<<T as Embeddable>::EmbeddingGen>> {
-    vecs.iter()
-        .map(|vec| vec.embed(model))
-        .collect::<Result<Vec<_>, _>>()
 }

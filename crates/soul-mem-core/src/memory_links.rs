@@ -2,7 +2,7 @@
 //!
 //! [`MemoryLink`] 描述 `from → to` 的一条记忆关联：身份（[`LinkId`]）、两端节点 id、
 //! 连接强度 `intensity`、遗忘状态，以及一个 [`MemoryLinkType`] 载荷。载荷分布与
-//! [`memory_note`](crate::memory_note) 的类型一一对应：[`situation_mem`] / [`sem_mem`] / [`proc_mem`]。
+//! [`memory_note`](crate::memory_note) 的类型一一对应：[`episodic`] / [`sem_mem`] / [`proc_mem`]。
 
 use std::fmt::Display;
 
@@ -10,15 +10,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::memory_links::episodic::{EventMemLink, TimeMemLink};
 use crate::memory_links::proc_mem::ProcMemLink;
 use crate::memory_links::sem_mem::SemMemLink;
-use crate::memory_links::situation_mem::SituationMemLink;
 use crate::memory_note::MemoryId;
 
+pub mod episodic;
 pub mod proc_mem;
 pub mod sem_mem;
-
-pub mod situation_mem;
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Copy, Clone, Hash, Serialize, Deserialize)]
 pub struct LinkId(Uuid);
 impl LinkId {
@@ -71,7 +70,8 @@ fn default_last_forget_time() -> DateTime<Utc> {
 pub enum MemoryLinkType {
     Proc(ProcMemLink),
     Sem(SemMemLink),
-    Situation(SituationMemLink),
+    Event(EventMemLink),
+    Time(TimeMemLink),
 }
 
 impl MemoryLink {

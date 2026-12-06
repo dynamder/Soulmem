@@ -5,9 +5,9 @@
 //!
 //! | 变体 | 载荷 |
 //! |---|---|
-//! | `MemoryType::Situation` | [`situation_mem`]（含 [`situation_mem::Context`]：位置 / 参与者 / 情感 / 感官 / 背景） |
 //! | `MemoryType::Semantic` | [`sem_mem`]（概念内容、别名、描述、`ConceptType`） |
-//! | `MemoryType::Procedure` | [`proc_mem`]（**尚无实际字段，仅占位**） |
+//! | `MemoryType::Episodic` | [`episodic`]（`Event` / `Situation` / `Time`） |
+//! | `MemoryType::Procedure` | [`proc_mem`]（动作与动作类型） |
 //!
 //! 构造用 `MemoryNoteBuilder`（`build()` 返回 `Result`）。对外输出用 [`crate::render::Render`]，
 //! 不要直接序列化本类型。
@@ -21,11 +21,13 @@ use uuid::Uuid;
 
 pub mod proc_mem;
 pub mod sem_mem;
-pub mod situation_mem;
 
+pub mod atomic;
+pub mod episodic;
+
+use crate::memory_note::episodic::Episodic;
 use crate::memory_note::proc_mem::ProcMemory;
 use crate::memory_note::sem_mem::SemMemory;
-use crate::memory_note::situation_mem::SituationType;
 
 use super::memory_links::MemoryLink;
 
@@ -141,8 +143,29 @@ impl MemoryNote {
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum MemoryType {
     Semantic(SemMemory),
-    Situation(SituationType),
+    Episodic(Episodic),
     Procedure(ProcMemory),
+}
+
+impl MemoryType {
+    pub fn as_semantic(&self) -> Option<&SemMemory> {
+        match self {
+            Self::Semantic(sem) => Some(sem),
+            _ => None,
+        }
+    }
+    pub fn as_episodic(&self) -> Option<&Episodic> {
+        match self {
+            Self::Episodic(episodic) => Some(episodic),
+            _ => None,
+        }
+    }
+    pub fn as_procedure(&self) -> Option<&ProcMemory> {
+        match self {
+            Self::Procedure(proc) => Some(proc),
+            _ => None,
+        }
+    }
 }
 
 //Builder pattern
